@@ -64,47 +64,16 @@ enum lua_openssl_cipher_type {
 	OPENSSL_CIPHER_DEFAULT = OPENSSL_CIPHER_RC2_40
 };
 
-
-
-struct x509_request { /* {{{ */
-#if OPENSSL_VERSION_NUMBER >= 0x10000002L
-	LHASH_OF(CONF_VALUE) * global_config;	/* Global SSL config */
-	LHASH_OF(CONF_VALUE) * req_config;		/* SSL config for this request */
-#else
-	LHASH * global_config;  /* Global SSL config */
-	LHASH * req_config;             /* SSL config for this request */
-#endif
-	const EVP_MD * md_alg;
-	const EVP_MD * digest;
-	const char	* section_name,
-		* config_filename,
-		* digest_name,
-		* extensions_section,
-		* request_extensions_section;
-	int priv_key_bits;
-	int priv_key_type;
-
-	int priv_key_encrypt;
-
-	EVP_PKEY * priv_key;
-};
-/* }}} */
-
 int check_cert(X509_STORE *ctx, X509 *x, STACK_OF(X509) *untrustedchain, int purpose);
 X509_STORE * setup_verify(STACK_OF(X509)* calist);
 void add_assoc_asn1_string(lua_State*L, char * key, ASN1_STRING * str);
 
-int openssl_parse_config(lua_State*L, struct x509_request * req, int n);
-void openssl_dispose_config(struct x509_request * req) ;
 #if OPENSSL_VERSION_NUMBER >= 0x10000002L
 int openssl_config_check_syntax(const char * section_label, const char * config_filename, const char * section, LHASH_OF(CONF_VALUE) * config);
 #else
 int openssl_config_check_syntax(const char * section_label, const char * config_filename, const char * section, LHASH * config);
 #endif
 
-#define SSL_REQ_INIT(req)		memset(req, 0, sizeof(*req))
-#define SSL_REQ_DISPOSE(req)	openssl_dispose_config(req)
-#define SSL_REQ_PARSE(L, req, n)	openssl_parse_config(L, req, n)
 extern char default_ssl_conf_filename[MAX_PATH];
 
 
@@ -125,16 +94,15 @@ LUA_FUNCTION(openssl_pkey_export);
 LUA_FUNCTION(openssl_pkey_free);
 LUA_FUNCTION(openssl_pkey_new);
 LUA_FUNCTION(openssl_pkey_is_private);
-LUA_FUNCTION(openssl_pkey_get_details);
+LUA_FUNCTION(openssl_pkey_parse);
+
+LUA_FUNCTION(openssl_pkey_encrypt);
+LUA_FUNCTION(openssl_pkey_decrypt);
 
 LUA_FUNCTION(openssl_sign);
 LUA_FUNCTION(openssl_verify);
 LUA_FUNCTION(openssl_seal);
 LUA_FUNCTION(openssl_open);
-LUA_FUNCTION(openssl_private_encrypt);
-LUA_FUNCTION(openssl_private_decrypt);
-LUA_FUNCTION(openssl_public_encrypt);
-LUA_FUNCTION(openssl_public_decrypt);
 
 LUA_FUNCTION(openssl_pkcs7_verify);
 LUA_FUNCTION(openssl_pkcs7_decrypt);
@@ -148,15 +116,13 @@ LUA_FUNCTION(openssl_pkcs12_export);
 LUA_FUNCTION(openssl_pkcs12_read);
 
 LUA_FUNCTION(openssl_csr_new);
+LUA_FUNCTION(openssl_csr_read);
+LUA_FUNCTION(openssl_csr_parse);
 LUA_FUNCTION(openssl_csr_export);
-LUA_FUNCTION(openssl_csr_export_to_file);
 LUA_FUNCTION(openssl_csr_sign);
-LUA_FUNCTION(openssl_csr_get_subject);
-LUA_FUNCTION(openssl_csr_get_public_key);
-
 
 LUA_FUNCTION(openssl_dh_compute_key);
-LUA_FUNCTION(openssl_random_pseudo_bytes);
+LUA_FUNCTION(openssl_random_bytes);
 
 LUA_FUNCTION(openssl_get_digest);
 LUA_FUNCTION(openssl_get_cipher);
@@ -177,10 +143,13 @@ void add_assoc_int(lua_State* L, const char* i, int b);
 void add_assoc_asn1_time(lua_State*L, char * key, ASN1_UTCTIME * timestr);
 STACK_OF(X509) * load_all_certs_from_file(const char *certfile);
 
+int openssl_object_create(lua_State* L);
+
 int openssl_register_digest(lua_State* L);
 int openssl_register_cipher(lua_State* L);
 int openssl_register_x509(lua_State* L);
 int openssl_register_pkey(lua_State* L);
+int openssl_register_csr(lua_State* L);
 
 #endif
 

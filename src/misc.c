@@ -43,8 +43,6 @@ X509_STORE * setup_verify(STACK_OF(X509)* calist)
 		return NULL;
 	}
 
-
-
 	for (i=0; i<sk_X509_num(calist); i++)
 	{
 		x=sk_X509_value(calist,i);
@@ -241,12 +239,12 @@ time_t asn1_time_to_time_t(ASN1_UTCTIME * timestr) /* {{{ */
 	return ret;
 }
 /* }}} */
+
 void add_assoc_asn1_time(lua_State*L, char * key, ASN1_UTCTIME * timestr) /* {{{ */
 {
 	lua_pushinteger(L, (lua_Integer)asn1_time_to_time_t(timestr));
 	lua_setfield(L,-2,key);
 }
-
 
 /* Pop all X509 from Stack and free them, free the stack afterwards */
 void openssl_sk_X509_free(STACK_OF(X509) * sk) /* {{{ */
@@ -310,9 +308,6 @@ end:
 }
 /* }}} */
 
-
-
-
 #define SSL_CONFIG_SYNTAX_CHECK(var) if (req->var && openssl_config_check_syntax(#var, \
 			req->config_filename, req->var, req->req_config) == -1) return -1
 
@@ -326,142 +321,58 @@ end:
 	varname = luaL_optint(L,-1,defval); \
 	lua_pop(L,1)
 
-
-static int add_oid_section(struct x509_request * req) /* {{{ */
+/*  openssl.object_create(string oid, string name[, string alias] | tables args ) -> boolean{{{1
+*/
+int openssl_object_create(lua_State* L) 
 {
-	char * str;
-	STACK_OF(CONF_VALUE) * sktmp;
-	CONF_VALUE * cnf;
-	int i;
+	int ret = 0;
 
-	str = CONF_get_string(req->req_config, NULL, "oid_section");
-	if (str == NULL) {
-		return 0;
-	}
-	sktmp = CONF_get_section(req->req_config, str);
-	if (sktmp == NULL) {
-		printf("problem loading oid section %s", str);
-		return -1;
-	}
-	for (i = 0; i < sk_CONF_VALUE_num(sktmp); i++) {
-		cnf = sk_CONF_VALUE_value(sktmp, i);
-		if (OBJ_create(cnf->value, cnf->name, cnf->name) == NID_undef) {
-			printf("problem creating object %s=%s", cnf->name, cnf->value);
-			return -1;
-		}
-	}
-	return 0;
-}
-/* }}} */
+	const char* oid;
+	const char* name;
+	const char* alias;
 
-int openssl_parse_config(lua_State*L, struct x509_request * req, int n) /* {{{ */
-{
-	char * str;
-
-	luaL_checktype(L,n, LUA_TTABLE);
-
-	lua_getfield(L,n,"config");
-	req->config_filename = (char*)luaL_optstring(L,-1,default_ssl_conf_filename);
-	lua_pop(L,1);
-
-	lua_getfield(L,n,"config_section_name");
-	req->section_name = (char*)luaL_optstring(L,-1,"req");
-	lua_pop(L,1);
-
-	req->global_config = CONF_load(NULL, default_ssl_conf_filename, NULL);
-	req->req_config = CONF_load(NULL, req->config_filename, NULL);
-
-	if (req->req_config == NULL) {
-		return -1;
-	}
-
-	/* read in the oids */
-	str = CONF_get_string(req->req_config, NULL, "oid_file");
-	if (str) {
-		BIO *oid_bio = BIO_new_file(str, "r");
-		if (oid_bio) {
-			OBJ_create_objects(oid_bio);
-			BIO_free(oid_bio);
-		}
-	}
-	if (add_oid_section(req) == -1) {
-		return -1;
-	}
-
-	lua_getfield(L,n,"config");
-	req->config_filename = (char*)luaL_optstring(L,-1,default_ssl_conf_filename);
-	lua_pop(L,1);
-
-	SET_OPTIONAL_STRING_ARG("digest_alg", req->digest_name,
-		CONF_get_string(req->req_config, req->section_name, "default_md"), n);
-	SET_OPTIONAL_STRING_ARG("x509_extensions", req->extensions_section,
-		CONF_get_string(req->req_config, req->section_name, "x509_extensions"), n);
-	SET_OPTIONAL_STRING_ARG("req_extensions", req->request_extensions_section,
-		CONF_get_string(req->req_config, req->section_name, "req_extensions"), n);
-	SET_OPTIONAL_LONG_ARG("private_key_bits", req->priv_key_bits,
-		CONF_get_number(req->req_config, req->section_name, "default_bits"), n);
-
-	SET_OPTIONAL_LONG_ARG("private_key_type", req->priv_key_type, OPENSSL_KEYTYPE_DEFAULT, n);
-
-	lua_getfield(L,n, "encrypt_key");
-	if(lua_isnil(L,-1))
+	if (!lua_istable(L,1))
 	{
-		str = CONF_get_string(req->req_config, req->section_name, "encrypt_rsa_key");
-		if (str == NULL) {
-			str = CONF_get_string(req->req_config, req->section_name, "encrypt_key");
-		}
-		if (str && strcmp(str, "no") == 0) {
-			req->priv_key_encrypt = 0;
-		} else {
-			req->priv_key_encrypt = 1;
-		}
+		oid = luaL_checkstring(L,1);
+		name = luaL_checkstring(L,2);
+		alias = luaL_optstring(L,3,name);
+
+		ret = OBJ_create(oid, name, alias) != NID_undef;
+		lua_pushboolean(L,ret);
+		if(!ret)
+		{
+			lua_pushfstring(L,"create object(%s) with name(%s) failed",oid,name);
+			ret = 2;
+		}else
+			ret = 1;
+		return ret;
 	}else
 	{
-		req->priv_key_encrypt = lua_tointeger(L,-1);
+		size_t i;
+		for (i = 1; i <= lua_objlen(L,1); i++) {
+			lua_rawgeti(L,-1, i);
+			if(lua_istable(L,-1))
+			{
+				lua_getfield(L,-1,"oid");
+				oid = luaL_checkstring(L,-1);
+				lua_pop(L,1);
+				lua_getfield(L,-2,"name");
+				name = luaL_checkstring(L,-1);
+				lua_pop(L,1);
+				lua_getfield(L,-3,"alias");
+				alias = luaL_optstring(L,-1,name);
+				lua_pop(L,1);
+				if(OBJ_create(oid, name, alias) == NID_undef)
+				{
+					luaL_error(L,"create object(%s) with name(%s) failed at %d",oid,name,i);
+				}
+			}
+			lua_pop(L,1);
+		}
+		lua_pushboolean(L,1);
+		return 1;
 	}
-	lua_pop(L,1);
-
-	
-	/* digest alg */
-	if (req->digest_name == NULL) {
-		req->digest_name = CONF_get_string(req->req_config, req->section_name, "default_md");
-	}
-	if (req->digest_name) {
-		req->digest = req->md_alg = EVP_get_digestbyname(req->digest_name);
-	}
-	if (req->md_alg == NULL) {
-		req->md_alg = req->digest = EVP_md5();
-	}
-
-	SSL_CONFIG_SYNTAX_CHECK(extensions_section);
-
-	/* set the string mask */
-	str = CONF_get_string(req->req_config, req->section_name, "string_mask");
-	if (str && !ASN1_STRING_set_default_mask_asc(str)) {
-		luaL_error(L,"Invalid global string mask setting %s", str);
-		return -1;
-	}
-
-	SSL_CONFIG_SYNTAX_CHECK(request_extensions_section);
-	
 	return 0;
-}
-/* }}} */
-
-void openssl_dispose_config(struct x509_request * req) /* {{{ */
-{
-	if (req->priv_key) {
-		EVP_PKEY_free(req->priv_key);
-		req->priv_key = NULL;
-	}
-	if (req->global_config) {
-		CONF_free(req->global_config);
-		req->global_config = NULL;
-	}
-	if (req->req_config) {
-		CONF_free(req->req_config);
-		req->req_config = NULL;
-	}
 }
 /* }}} */
 
@@ -479,4 +390,92 @@ void openssl_add_method(const OBJ_NAME *name, void *arg)
 	if (name->alias == 0) {
 		openssl_add_method_or_alias(name,arg);
 	}
+}
+
+/* {{{ proto string openssl_random_bytes(integer length [, &bool returned_strong_result])
+   Returns a string of the length specified filled with random pseudo bytes */
+LUA_FUNCTION(openssl_random_bytes)
+{
+	long length = luaL_checkint(L,1);
+	int strong = lua_isnil(L,2) ? 0 : lua_toboolean(L,2);
+
+	unsigned char *buffer = NULL;
+	int ret = 0;
+
+	if (length <= 0) {
+		luaL_error(L,"paramater 1 must not be nego");
+	}
+
+	buffer = malloc(length + 1);
+
+#ifdef WINDOWS
+        RAND_screen();
+#endif
+	if (strong)
+	{
+		ret = RAND_bytes(buffer,length);
+		if(ret) {
+			lua_pushlstring(L, buffer, length);
+			lua_pushboolean(L, 1);
+			ret = 2;
+		} else {
+			lua_pushboolean(L, 0);
+			ret = 1;
+		}
+	}
+	else {
+		ret = RAND_pseudo_bytes(buffer, length);
+		if(ret>=0) {
+			lua_pushlstring(L, buffer, length);
+			lua_pushboolean(L, ret);
+			ret = 2;
+		}else {
+			lua_pushboolean(L, 0);
+			ret = 1;
+		}
+	}
+	free(buffer);
+	return ret;
+}
+/* }}} */
+
+int openss_sk_x509_read(lua_State*L) {
+	const char* file = luaL_checkstring(L,1);
+	STACK_OF(X509) * certs = load_all_certs_from_file(file);
+	if (certs) {
+		PUSH_OBJECT(certs, "openssl.stack_of_x509");
+	}else
+		lua_pushnil(L);
+	return 1;
+}
+
+int openssl_sk_x509_free(lua_State*L) {
+	STACK_OF(X509) * certs = CHECK_OBJECT(1,STACK_OF(X509), "openssl.stack_of_x509");
+	sk_X509_free(certs);
+	return 1;
+}
+
+int openssl_sk_x509_push(lua_State*L) {
+	STACK_OF(X509) * certs = CHECK_OBJECT(1,STACK_OF(X509), "openssl.stack_of_x509");
+	X509* cert = CHECK_OBJECT(2,X509, "openssl.x509");
+	sk_X509_push(certs,cert);
+	lua_pushvalue(L,1);
+	return 1;
+}
+
+int openssl_sk_x509_pop(lua_State*L) {
+	STACK_OF(X509) * certs = CHECK_OBJECT(1,STACK_OF(X509), "openssl.stack_of_x509");
+	X509* cert = sk_X509_pop(certs);
+	PUSH_OBJECT(cert,"openssl.x509");
+	return 1;
+}
+
+int openssl_sk_x509_insert(lua_State*L) {
+	STACK_OF(X509) * certs = CHECK_OBJECT(1,STACK_OF(X509), "openssl.stack_of_x509");
+	X509* cert = CHECK_OBJECT(2,X509, "openssl.x509");
+	int i = luaL_checkint(L,3);
+
+	sk_X509_insert(certs,cert,i);
+	lua_pushvalue(L,1);
+	return 1;
 }

@@ -1,10 +1,5 @@
 #include "openssl.h"
 
-
-/* {{{ arginfo */
-
-/* }}} */
-
 /* true global; readonly after module startup */
 char default_ssl_conf_filename[MAX_PATH];
 
@@ -12,31 +7,34 @@ char default_ssl_conf_filename[MAX_PATH];
  */
 const static luaL_Reg eay_functions[] = {
 	/* pkey */
-
 	{"pkey_read",			openssl_pkey_read	},
 	{"pkey_new",			openssl_pkey_new	},
 
 	/* x.509 cert funcs */
 	{"x509_read",			openssl_x509_read	},
 
+	/* CSR funcs */
+	{"csr_new",				openssl_csr_new	},
+	{"csr_read",			openssl_csr_read	},
+
 	/* cipher/digest functions */
 	{"get_digest",			openssl_get_digest},
 	{"get_cipher",			openssl_get_cipher},
 
 	/* misc function */
+	{"random_bytes",		openssl_random_bytes	},
 	{"error_string",		openssl_error_string	},
+	{"object_create",		openssl_object_create	},
 
-/* PKCS12 funcs */
+	/* PKCS12 funcs */
 	{"pkcs12_export",		openssl_pkcs12_export	},
 	{"pkcs12_read",			openssl_pkcs12_read	},
 
-/* CSR funcs */
-	{"csr_new",				openssl_csr_new	},
-	{"csr_export",				openssl_csr_export	},
-	{"csr_export_to_file",				openssl_csr_export_to_file	},
-	{"csr_sign",				openssl_csr_sign	},
-	{"csr_get_subject",				openssl_csr_get_subject	},
-	{"csr_get_public_key",				openssl_csr_get_public_key	},
+	/* for S/MIME handling */
+	{"pkcs7_verify",		openssl_pkcs7_verify	},
+	{"pkcs7_decrypt",		openssl_pkcs7_decrypt	},
+	{"pkcs7_sign",			openssl_pkcs7_sign		},
+	{"pkcs7_encrypt",		openssl_pkcs7_encrypt	},
 
 	{"sign",				openssl_sign	},
 	{"verify",				openssl_verify	},
@@ -44,35 +42,16 @@ const static luaL_Reg eay_functions[] = {
 	{"open",				openssl_open	},
 
 
-/* for S/MIME handling */
-	{"pkcs7_verify",				openssl_pkcs7_verify	},
-	{"pkcs7_decrypt",				openssl_pkcs7_decrypt	},
-	{"pkcs7_sign",					openssl_pkcs7_sign	},
-	{"pkcs7_encrypt",				openssl_pkcs7_encrypt	},
+	{"dh_compute_key",		openssl_dh_compute_key	},
 
-	{"private_encrypt",				openssl_private_encrypt	},
-	{"private_decrypt",				openssl_private_decrypt	},
-	{"public_encrypt",				openssl_public_encrypt	},
-	{"public_decrypt",				openssl_public_decrypt	},
 
-	{"dh_compute_key",				openssl_dh_compute_key	},
-	{"random_pseudo_bytes",				openssl_random_pseudo_bytes	},
 
 	{NULL, NULL}
 };
 /* }}} */
 
-
-static int le_key;
-static int le_x509;
-static int le_csr;
 static int ssl_stream_data_index;
 
-int openssl_get_x509_list_id(void) /* {{{ */
-{
-	return le_x509;
-}
-/* }}} */
 
 /* {{{ resource destructors */
 static void pkey_free(lua_State *L)
@@ -157,222 +136,6 @@ static STACK_OF(X509) * array_to_X509_sk(lua_State *L, int n) /* {{{ */
 		sk_X509_push(sk, cert);
 	}
 	return sk;
-}
-/* }}} */
-
-
-/* {{{ proto crypted openssl_private_encrypt(string data, mixed key [, int padding])
-   Encrypts data with private key */
-LUA_FUNCTION(openssl_private_encrypt)
-{
-	EVP_PKEY *pkey;
-	int cryptedlen;
-	unsigned char *cryptedbuf = NULL;
-	int ful = 0;
-	long keyresource = -1;
-	const char * data;
-	int data_len;
-	long padding = RSA_PKCS1_PADDING;
-	int ret = 0;
-
-	data = luaL_checklstring(L,1,&data_len);
-	pkey = CHECK_OBJECT(2,EVP_PKEY,"openssl.evp_pkey");
-	padding = luaL_optint(L,3,RSA_PKCS1_PADDING);
-
-	cryptedlen = EVP_PKEY_size(pkey);
-	cryptedbuf = malloc(cryptedlen + 1);
-
-	switch (pkey->type) {
-		case EVP_PKEY_RSA:
-		case EVP_PKEY_RSA2:
-			ful =  (RSA_private_encrypt(data_len, 
-						(unsigned char *)data, 
-						cryptedbuf, 
-						pkey->pkey.rsa, 
-						padding) == cryptedlen);
-			break;
-		default:
-			luaL_error(L,"key type not supported in this lua build!");
-	}
-
-	if (ful) {
-		cryptedbuf[cryptedlen] = '\0';
-		lua_pushlstring(L,(char *)cryptedbuf, cryptedlen);
-		ret = 1;
-	}
-	if (cryptedbuf) {
-		free(cryptedbuf);
-	}
-	if (keyresource == -1) { 
-		EVP_PKEY_free(pkey);
-	}
-	return ret;
-}
-/* }}} */
-
-/* {{{ proto decrypted openssl_private_decrypt(string data, mixed key [, int padding])
-   Decrypts data with private key */
-LUA_FUNCTION(openssl_private_decrypt)
-{
-	EVP_PKEY *pkey;
-	int cryptedlen;
-	unsigned char *cryptedbuf = NULL;
-	unsigned char *crypttemp;
-	int ful = 0;
-	long padding = RSA_PKCS1_PADDING;
-	long keyresource = -1;
-	const char * data;
-	int data_len;
-	int ret = 0;
-
-	data = luaL_checklstring(L,1,&data_len);
-	pkey = CHECK_OBJECT(2,EVP_PKEY,"openssl.evp_pkey");
-	padding = luaL_optint(L,3,RSA_PKCS1_PADDING);
-
-	cryptedlen = EVP_PKEY_size(pkey);
-	crypttemp = malloc(cryptedlen + 1);
-
-	switch (pkey->type) {
-		case EVP_PKEY_RSA:
-		case EVP_PKEY_RSA2:
-			cryptedlen = RSA_private_decrypt(data_len, 
-					(unsigned char *)data, 
-					crypttemp, 
-					pkey->pkey.rsa, 
-					padding);
-			if (cryptedlen != -1) {
-				cryptedbuf = malloc(cryptedlen + 1);
-				memcpy(cryptedbuf, crypttemp, cryptedlen);
-				ful = 1;
-			}
-			break;
-		default:
-			luaL_error(L,"key type not supported in this Lua build!");
-	}
-
-	free(crypttemp);
-
-	if (ful) {
-		lua_pushlstring(L,(char *)cryptedbuf, cryptedlen);
-		ret = 1;
-	}
-
-	if (keyresource == -1) {
-		EVP_PKEY_free(pkey);
-	}
-	if (cryptedbuf) { 
-		free(cryptedbuf);
-	}
-	return 1;
-}
-/* }}} */
-
-/* {{{ proto crypted openssl_public_encrypt(string data, mixed key [, int padding])
-   Encrypts data with public key */
-LUA_FUNCTION(openssl_public_encrypt)
-{
-	EVP_PKEY *pkey;
-	int cryptedlen;
-	unsigned char *cryptedbuf;
-	int ful = 0;
-	long keyresource = -1;
-	long padding = RSA_PKCS1_PADDING;
-	const char * data;
-	int data_len;
-	int ret = 0;
-
-	data = luaL_checklstring(L,1,&data_len);
-	pkey = CHECK_OBJECT(2,EVP_PKEY,"openssl.evp_pkey");
-	padding = luaL_optint(L,3,RSA_PKCS1_PADDING);
-
-	cryptedlen = EVP_PKEY_size(pkey);
-	cryptedbuf = malloc(cryptedlen + 1);
-
-	switch (pkey->type) {
-		case EVP_PKEY_RSA:
-		case EVP_PKEY_RSA2:
-			ful = (RSA_public_encrypt(data_len, 
-						(unsigned char *)data, 
-						cryptedbuf, 
-						pkey->pkey.rsa, 
-						padding) == cryptedlen);
-			break;
-		default:
-			luaL_error(L,"key type not supported in this Lua build!");
-
-	}
-
-	if (ful) {
-		lua_pushlstring(L,(char *)cryptedbuf, cryptedlen);
-		ret = 1;
-	}
-	if (keyresource == -1) {
-		EVP_PKEY_free(pkey);
-	}
-	if (cryptedbuf) {
-		free(cryptedbuf);
-	}
-	return 1;
-}
-/* }}} */
-
-/* {{{ proto bool openssl_public_decrypt(string data, string &crypted, resource key [, int padding])
-   Decrypts data with public key */
-LUA_FUNCTION(openssl_public_decrypt)
-{
-	EVP_PKEY *pkey;
-	int cryptedlen;
-	unsigned char *cryptedbuf = NULL;
-	unsigned char *crypttemp;
-	int ful = 0;
-	long keyresource = -1;
-	long padding = RSA_PKCS1_PADDING;
-	const char * data;
-	int data_len;
-	int ret = 0;
-
-	data = luaL_checklstring(L,1,&data_len);
-	pkey = CHECK_OBJECT(2,EVP_PKEY,"openssl.evp_pkey");
-	padding = luaL_optint(L,3,RSA_PKCS1_PADDING);
-
-
-	cryptedlen = EVP_PKEY_size(pkey);
-	crypttemp = malloc(cryptedlen + 1);
-
-	switch (pkey->type) {
-		case EVP_PKEY_RSA:
-		case EVP_PKEY_RSA2:
-			cryptedlen = RSA_public_decrypt(data_len, 
-					(unsigned char *)data, 
-					crypttemp, 
-					pkey->pkey.rsa, 
-					padding);
-			if (cryptedlen != -1) {
-				cryptedbuf = malloc(cryptedlen + 1);
-				memcpy(cryptedbuf, crypttemp, cryptedlen);
-				ful = 1;
-			}
-			break;
-			
-		default:
-			luaL_error(L,"key type not supported in this Lua build!");
-		 
-	}
-
-	free(crypttemp);
-
-	if (ful) {
-		lua_pushlstring(L,(char *)cryptedbuf, cryptedlen);
-		ret = 1;
-	}
-
-	if (cryptedbuf) {
-		free(cryptedbuf);
-	}
-	if (keyresource == -1) {
-		EVP_PKEY_free(pkey);
-	}
-	return 1;
 }
 /* }}} */
 
@@ -920,46 +683,6 @@ LUA_FUNCTION(openssl_dh_compute_key)
 }
 /* }}} */
 
-/* {{{ proto string openssl_random_pseudo_bytes(integer length [, &bool returned_strong_result])
-   Returns a string of the length specified filled with random pseudo bytes */
-LUA_FUNCTION(openssl_random_pseudo_bytes)
-{
-	long buffer_length;
-	unsigned char *buffer = NULL;
-	int strong_result = 0;
-	int ret = 0;
-
-	buffer_length = luaL_checkint(L,1);
-	strong_result = lua_isnil(L,2)? 0 : lua_toboolean(L,2);
-
-	if (buffer_length <= 0) {
-		luaL_error(L,"paramater 1 must not be nego");
-	}
-
-	buffer = malloc(buffer_length + 1);
-
-#ifdef WINDOWS
-        RAND_screen();
-#endif
-
-	if ((strong_result = RAND_pseudo_bytes(buffer, buffer_length)) < 0) {
-		free(buffer);
-		luaL_error(L,"generate random data failed");
-	}
-
-	lua_pushlstring(L,(char *)buffer, buffer_length);
-
-	if (strong_result) {
-		lua_pushboolean(L,strong_result);
-		return 2;
-	}
-	return 1;
-}
-/* }}} */
-
-
-extern luaL_Reg pkey_funcs[];
-
 LUA_API int luaopen_openssl(lua_State*L)
 {
 	char * config_filename;
@@ -991,6 +714,7 @@ LUA_API int luaopen_openssl(lua_State*L)
 
 	openssl_register_pkey(L);
 	openssl_register_x509(L);
+	openssl_register_csr(L);
 	openssl_register_digest(L);
 	openssl_register_cipher(L);
 	luaL_register(L,"openssl",eay_functions);

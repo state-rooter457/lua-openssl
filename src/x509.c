@@ -28,7 +28,6 @@ static luaL_Reg x509_funcs[] = {
 
 	Read string val into an X509 object and returned, otherwise a nil
 	The val can be:
-	. if it starts with file:// then it will be interpreted as the path to that cert
 	. it will be interpreted as the cert data
 */ 
 LUA_FUNCTION(openssl_x509_read)
@@ -37,20 +36,6 @@ LUA_FUNCTION(openssl_x509_read)
 	int data_len;
 	const char *data = luaL_checklstring(L, 1, &data_len);
 
-	if (data_len > 7 && memcmp(data, "file://", 7)==0)
-	{
-		BIO* in = BIO_new_file(data + 7, "r");
-		if (in == NULL) {
-			return 0;
-		}
-		cert = PEM_read_bio_X509(in, NULL, NULL, NULL);
-		if(!cert)
-		{
-			BIO_reset(in);
-			cert = d2i_X509_bio(in,NULL);
-		}
-		BIO_free(in);
-	} else {
 		BIO *in = BIO_new_mem_buf((void*)data, data_len);
 		if (in == NULL) {
 			return 0;
@@ -66,10 +51,6 @@ LUA_FUNCTION(openssl_x509_read)
 			cert = d2i_X509_bio(in,NULL);
 		}
 		BIO_free(in);
-	}
-
-	if (cert)
-		
 
 	if (cert)
 	{
@@ -80,56 +61,50 @@ LUA_FUNCTION(openssl_x509_read)
 }
 /* }}} */ 
 
-/*  openssl.x509_export(openssl.x509 x509 [, bool notext=true [, string outfilename]]) -> string|bool{{{1
+/*  openssl.x509_export(openssl.x509 x509 [, boolean pem=true [, boolean notext=true]] ) -> string{{{1
 
-	export an X509 object to var or save to file
+	export an X509 object to var
 
 	x509 object is openssl.x509 object.
-	option notext and outfilename
+	option pem and true
 	if outfilename not gived, encoded cert content is return, or save to gived filename.
 	if noext not gived or value is true, will not export extend detail.
 */ 
 
 LUA_FUNCTION(openssl_x509_export)
 {
-	int notext;
-	const char * filename;
+	int pem, notext;
 	X509 * cert = CHECK_OBJECT(1,X509,"openssl.x509");
 	int top = lua_gettop(L);
+	BIO* bio_out = NULL;
 
-	notext = top > 1 ? lua_toboolean(L, 2) : 1;
-	filename = top > 2 ? luaL_checkstring(L, 3) : NULL;
+	pem = top > 1 ? lua_toboolean(L, 2) : 1;
+	notext = (pem && top>2) ? lua_toboolean(L,3):1;
 
-	if (filename) {
-		BIO * bio_out = BIO_new_file(filename, "w");
-		if (bio_out) {
-			if (!notext) {
-				X509_print(bio_out, cert);
-			}
-			PEM_write_bio_X509(bio_out, cert);
-
-			BIO_free(bio_out);
-			lua_pushboolean(L,1);
-			return 1;
-		} else {
-			luaL_error(L,"error opening file %s", filename);
-		}
-	}else
-	{
-		BIO* bio_out = BIO_new(BIO_s_mem());
+	bio_out	 = BIO_new(BIO_s_mem());
+	if (pem) {
 		if (!notext) {
 			X509_print(bio_out, cert);
 		}
+
 		if (PEM_write_bio_X509(bio_out, cert))  {
 			BUF_MEM *bio_buf;
 			BIO_get_mem_ptr(bio_out, &bio_buf);
 			lua_pushlstring(L,bio_buf->data, bio_buf->length);
-		}
-
-		BIO_free(bio_out);
-		return 1;
+		}else
+			lua_pushnil(L);
+	}else
+	{
+		if(i2d_X509_bio(bio_out, cert)) {
+			BUF_MEM *bio_buf;
+			BIO_get_mem_ptr(bio_out, &bio_buf);
+			lua_pushlstring(L,bio_buf->data, bio_buf->length);
+		}else
+			lua_pushnil(L);
 	}
-	return 0;
+
+	BIO_free(bio_out);
+	return 1;
 }
 /* }}} */
 
@@ -187,7 +162,16 @@ LUA_FUNCTION(openssl_x509_parse)
 
 	lua_pushinteger(L,X509_get_version(cert)); lua_setfield(L,-2,"version");
 
-	lua_pushstring(L,i2s_ASN1_INTEGER(NULL, X509_get_serialNumber(cert))); lua_setfield(L,-2,"serialNumber");
+	{
+		ASN1_INTEGER *ai = X509_get_serialNumber(cert);
+		BIGNUM *bn = ASN1_INTEGER_to_BN(ai,NULL);
+		char* s = BN_bn2dec(bn);
+
+		lua_pushstring(L,s);
+		lua_setfield(L,-2,"serialNumber");
+		OPENSSL_free(s);
+		BN_free(bn);
+	}
 
 	add_assoc_asn1_string(L, "validFrom", 	X509_get_notBefore(cert));
 	add_assoc_asn1_string(L, "validTo", 		X509_get_notAfter(cert));
@@ -209,25 +193,25 @@ LUA_FUNCTION(openssl_x509_parse)
 	/* NOTE: the purposes are added as integer keys - the keys match up to the X509_PURPOSE_SSL_XXX defines
 	   in x509v3.h */
 	for (i = 0; i < X509_PURPOSE_get_count(); i++) {
-		int id, purpset;
+		int id, purpset1,purpset2;
 		char * pname;
 		X509_PURPOSE * purp;
-		lua_newtable(L);
 		purp = X509_PURPOSE_get0(i);
 		id = X509_PURPOSE_get_id(purp);
 
-		purpset = X509_check_purpose(cert, id, 0);
-		add_index_bool(L, 1, purpset);
+		purpset1 = X509_check_purpose(cert, id, 0);
+		purpset2 = X509_check_purpose(cert, id, 1);
+		if(purpset1 || purpset2)
+		{
+			lua_newtable(L);
+			add_index_bool(L, 1, purpset1);
+			add_index_bool(L, 2, purpset2);
 
-		purpset = X509_check_purpose(cert, id, 1);
-		add_index_bool(L, 2, purpset);
-
-		pname = useshortnames ? X509_PURPOSE_get0_sname(purp) : X509_PURPOSE_get0_name(purp);
-		lua_pushstring(L,pname);
-		lua_rawseti(L,-2,3);
-
-		lua_rawseti(L,-2,i+1);
-
+			pname = useshortnames ? X509_PURPOSE_get0_sname(purp) : X509_PURPOSE_get0_name(purp);
+			lua_pushstring(L,pname);
+			lua_rawseti(L,-2,3);
+			lua_rawseti(L,-2,i+1);
+		}
 		/* NOTE: if purpset > 1 then it's a warning - we should mention it ? */
 	}
 	lua_setfield(L,-2,"purposes");
@@ -256,7 +240,31 @@ LUA_FUNCTION(openssl_x509_parse)
 }
 /* }}} */
 
-/*  openssl.checkpurpose(openssl.x509 x509 int purpose, openssl.stack_of_x509 cainfo [, string untrustedfile]) -> boolean{{{1
+
+static int get_cert_purpose(const char* purpose) {
+	if(stricmp(purpose,"ssl_client")==0)
+		return X509_PURPOSE_SSL_CLIENT;
+	else if(stricmp(purpose,"ssl_server")==0)
+		return X509_PURPOSE_SSL_SERVER;
+	else if(stricmp(purpose,"ns_ssl_server")==0)
+		return X509_PURPOSE_NS_SSL_SERVER;
+	else if(stricmp(purpose,"smime_sign")==0)
+		return X509_PURPOSE_SMIME_SIGN;
+	else if(stricmp(purpose,"smime_encrypt")==0)
+		return X509_PURPOSE_SMIME_ENCRYPT;
+	else if(stricmp(purpose,"crl_sign")==0)
+		return X509_PURPOSE_CRL_SIGN;
+	else if(stricmp(purpose,"any")==0)
+		return X509_PURPOSE_ANY;
+	else if(stricmp(purpose,"ocsp_helper")==0)
+		return X509_PURPOSE_OCSP_HELPER;
+	else if(stricmp(purpose,"timestamp_sign")==0)
+		return X509_PURPOSE_TIMESTAMP_SIGN;
+	
+	return 0;
+}
+
+/*  openssl.checkpurpose(openssl.x509 x509,string purpose, openssl.stack_of_x509 cainfo [, string untrustedfile]) -> boolean{{{1
 
 	Checks the CERT to see if it can be used for the purpose in purpose. cainfo holds information about trusted CAs
 */ 
@@ -264,41 +272,29 @@ LUA_FUNCTION(openssl_x509_parse)
 LUA_FUNCTION(openssl_x509_checkpurpose)
 {
 	X509 * cert = CHECK_OBJECT(1,X509,"openssl.x509");
-	long purpose = luaL_checkint(L,2);
+	const char* spurpose = luaL_checkstring(L,2);
+	int purpose = get_cert_purpose(spurpose);
 	STACK_OF(X509)* cert_stack = CHECK_OBJECT(3,STACK_OF(X509),"openssl.stack_of_x509");
-	X509_STORE * cainfo;	
-	const char * untrusted = luaL_optstring(L,4,NULL);
+	
+	STACK_OF(X509) * untrustedchain = lua_isnoneornil(L,4) ? NULL :  CHECK_OBJECT(4,STACK_OF(X509),"openssl.stack_of_x509");
+	X509_STORE * cainfo = setup_verify(cert_stack);
 
-	STACK_OF(X509) * untrustedchain = NULL;
+	if(purpose==0)
+	{
+		luaL_error(L,"#%s paramater is not supported",spurpose);
+	}
 
-	int untrusted_len = 0, ret;
-
-	if (untrusted) {
-		untrustedchain = load_all_certs_from_file(untrusted);
-		if (untrustedchain == NULL) {
-			goto clean_exit;
+	if (cainfo) {
+		int ret = check_cert(cainfo, cert, untrustedchain, purpose);
+		if (ret != 0 && ret != 1) {
+			lua_pushinteger(L,ret);
+		} else {
+			lua_pushboolean(L,ret);
 		}
+		X509_STORE_free(cainfo);
+		return 1;
 	}
 
-	cainfo = setup_verify(cert_stack);
-	if (cainfo == NULL) {
-		goto clean_exit;
-	}
-
-	ret = check_cert(cainfo, cert, untrustedchain, purpose);
-	if (ret != 0 && ret != 1) {
-		lua_pushinteger(L,ret);
-	} else {
-		lua_pushboolean(L,ret);
-	}
-	return 1;
-clean_exit:
-	if (cainfo) { 
-		X509_STORE_free(cainfo); 
-	}
-	if (untrustedchain) {
-		sk_X509_pop_free(untrustedchain, X509_free);
-	}
 	lua_pushnil(L);
 	return 1;
 }
